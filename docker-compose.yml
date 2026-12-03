@@ -1,0 +1,64 @@
+services:
+  ollama:
+    image: ollama/ollama:latest
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+
+  ollama-init:
+    image: ollama/ollama:latest
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+      MODEL_NAME: "${MODEL_NAME:-qwen2.5:3b}"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set +e
+        echo "Pulling model $$MODEL_NAME (with retries)..."
+        i=1
+        while [ "$$i" -le 5 ]; do
+          if ollama pull "$$MODEL_NAME"; then
+            echo "Model ready."
+            exit 0
+          fi
+          echo "Pull failed (attempt $$i/5), retrying in 15s..."
+          i=$$((i+1))
+          sleep 15
+        done
+        echo "WARNING: model pull failed; start deer-go anyway and retry pull later."
+        exit 0
+    restart: "no"
+
+  deer-go:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "8000"
+      WAIT_OLLAMA: "true"
+      OLLAMA_HOST_URL: "http://ollama:11434"
+      MODEL_BASE_URL: "${MODEL_BASE_URL:-http://ollama:11434/v1}"
+      MODEL_API_KEY: "${MODEL_API_KEY:-ollama}"
+      MODEL_NAME: "${MODEL_NAME:-qwen2.5:3b}"
+      MODEL_USE_JSON_SCHEMA: "${MODEL_USE_JSON_SCHEMA:-false}"
+      APMPLUS_APP_KEY: "${APMPLUS_APP_KEY:-}"
+    depends_on:
+      ollama:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  ollama_data:

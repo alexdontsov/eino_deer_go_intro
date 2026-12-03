@@ -1,0 +1,30 @@
+# Deprecated alias — use deer-go.yaml.example
+# Kept for compatibility with upstream README instructions.
+
+mcp:
+  servers:
+    search:
+      command: "uv"
+      args: ["--directory", "./biz/mcps/search", "run", "server.py"]
+    python:
+      command: "uv"
+      args: ["--directory", "./biz/mcps/python", "run", "server.py"]
+    # Optional paid MCP servers (uncomment and set keys if needed):
+    # tavily:
+    #   command: "npx"
+    #   args: ["-y", "tavily-mcp@0.1.3"]
+    #   env: { "TAVILY_API_KEY": "<your api key>" }
+    # firecrawl:
+    #   command: "npx"
+    #   args: ["-y", "firecrawl-mcp"]
+    #   env: { "FIRECRAWL_API_KEY": "<your api key>" }
+
+model:
+  default_model: "<your model>"
+  api_key: "<your api key>"
+  base_url: "<your base url>"
+  use_json_schema: false
+
+setting:
+  max_plan_iterations: 1
+  max_step_num: 3

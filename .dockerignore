@@ -1,0 +1,16 @@
+.git
+.idea
+.vscode
+.cursor
+.claude
+output
+run_log
+*.log
+.env
+conf/deer-go.yaml
+docs
+agent-transcripts
+**/__pycache__
+**/.venv
+**/node_modules
+**/.pytest_cache

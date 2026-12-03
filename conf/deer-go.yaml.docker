@@ -1,0 +1,28 @@
+# Config used inside the deer-go Docker image.
+
+mcp:
+  servers:
+    search:
+      command: "uv"
+      args:
+        - "--directory"
+        - "/app/biz/mcps/search"
+        - "run"
+        - "server.py"
+    python:
+      command: "uv"
+      args:
+        - "--directory"
+        - "/app/biz/mcps/python"
+        - "run"
+        - "server.py"
+
+model:
+  default_model: "${MODEL_NAME}"
+  api_key: "${MODEL_API_KEY}"
+  base_url: "${MODEL_BASE_URL}"
+  use_json_schema: false
+
+setting:
+  max_plan_iterations: 1
+  max_step_num: 3

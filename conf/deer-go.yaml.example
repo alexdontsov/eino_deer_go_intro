@@ -1,0 +1,31 @@
+# Copy to conf/deer-go.yaml and fill in values.
+# Docker Compose uses conf/deer-go.yaml.docker by default.
+
+mcp:
+  servers:
+    search:
+      command: "uv"
+      args:
+        - "--directory"
+        - "./biz/mcps/search"
+        - "run"
+        - "server.py"
+    python:
+      command: "uv"
+      args:
+        - "--directory"
+        - "./biz/mcps/python"
+        - "run"
+        - "server.py"
+
+model:
+  # OpenAI-compatible endpoint (OpenAI, Ollama, vLLM, LiteLLM, …)
+  default_model: "qwen2.5:3b"
+  api_key: "ollama"
+  base_url: "http://127.0.0.1:11434/v1"
+  # true for OpenAI / Azure; false for most local Ollama models
+  use_json_schema: false
+
+setting:
+  max_plan_iterations: 1
+  max_step_num: 3
