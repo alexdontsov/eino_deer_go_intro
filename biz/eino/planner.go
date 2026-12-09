@@ -112,6 +112,10 @@ func routerPlanner(ctx context.Context, input *schema.Message, opts ...any) (out
 		}
 		ilog.EventInfo(ctx, "gen_plan_ok", "plan", state.CurrentPlan)
 		state.PlanIterations++
+		// Enforce step budget even if the model ignored max_step_num.
+		if state.MaxStepNum > 0 && len(state.CurrentPlan.Steps) > state.MaxStepNum {
+			state.CurrentPlan.Steps = state.CurrentPlan.Steps[:state.MaxStepNum]
+		}
 		if state.CurrentPlan.HasEnoughContext {
 			state.Goto = consts.Reporter
 			return nil

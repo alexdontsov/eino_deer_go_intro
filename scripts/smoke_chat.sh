@@ -13,7 +13,7 @@ payload=$(cat <<EOF
   "auto_accepted_plan": true,
   "enable_background_investigation": false,
   "max_plan_iterations": 1,
-  "max_step_num": 2
+  "max_step_num": 1
 }
 EOF
 )

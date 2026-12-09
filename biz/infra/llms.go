@@ -19,6 +19,8 @@ package infra
 import (
 	"context"
 	"log"
+	"os"
+	"strconv"
 
 	"github.com/cloudwego/eino-ext/components/model/openai"
 	openai3 "github.com/cloudwego/eino-ext/libs/acl/openai"
@@ -33,11 +35,29 @@ var (
 	PlanModel *openai.ChatModel
 )
 
+func envInt(name string, fallback int) int {
+	v := os.Getenv(name)
+	if v == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 {
+		return fallback
+	}
+	return n
+}
+
 func InitModel() {
+	// Cap completions so local CPU Ollama does not stream forever.
+	maxTokens := envInt("MODEL_MAX_TOKENS", 1024)
+	temp := float32(0.2)
+
 	config := &openai.ChatModelConfig{
-		BaseURL: conf.Config.Model.BaseURL,
-		APIKey:  conf.Config.Model.APIKey,
-		Model:   conf.Config.Model.DefaultModel,
+		BaseURL:     conf.Config.Model.BaseURL,
+		APIKey:      conf.Config.Model.APIKey,
+		Model:       conf.Config.Model.DefaultModel,
+		MaxTokens:   &maxTokens,
+		Temperature: &temp,
 	}
 	cm, err := openai.NewChatModel(context.Background(), config)
 	if err != nil {
@@ -45,10 +65,13 @@ func InitModel() {
 	}
 	ChatModel = cm
 
+	planMaxTokens := envInt("PLAN_MAX_TOKENS", 768)
 	planConfig := &openai.ChatModelConfig{
-		BaseURL: conf.Config.Model.BaseURL,
-		APIKey:  conf.Config.Model.APIKey,
-		Model:   conf.Config.Model.DefaultModel,
+		BaseURL:     conf.Config.Model.BaseURL,
+		APIKey:      conf.Config.Model.APIKey,
+		Model:       conf.Config.Model.DefaultModel,
+		MaxTokens:   &planMaxTokens,
+		Temperature: &temp,
 	}
 	if conf.Config.Model.UseJSONSchema {
 		planSchema := jsonschema.Reflect(&model.Plan{})

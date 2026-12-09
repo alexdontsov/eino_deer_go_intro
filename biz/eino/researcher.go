@@ -20,6 +20,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -35,6 +37,18 @@ import (
 	"github.com/cloudwego/eino-examples/flow/agent/deer-go/biz/infra"
 	"github.com/cloudwego/eino-examples/flow/agent/deer-go/biz/model"
 )
+
+func agentMaxStep(fallback int) int {
+	v := os.Getenv("AGENT_MAX_STEP")
+	if v == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 {
+		return fallback
+	}
+	return n
+}
 
 func loadResearcherMsg(ctx context.Context, name string, opts ...any) (output []*schema.Message, err error) {
 	err = compose.ProcessState[*model.State](ctx, func(_ context.Context, state *model.State) error {
@@ -102,7 +116,13 @@ func routerResearcher(ctx context.Context, input *schema.Message, opts ...any) (
 
 func modifyInputfunc(ctx context.Context, input []*schema.Message) []*schema.Message {
 	sum := 0
-	maxLimit := 50000
+	// Keep context small for local CPU models; large tool dumps dominate latency.
+	maxLimit := 6000
+	if v := os.Getenv("AGENT_MSG_CHAR_LIMIT"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 500 {
+			maxLimit = n
+		}
+	}
 	for i := range input {
 		if input[i] == nil {
 			ilog.EventWarn(ctx, "modify_inputfunc_nil", "input", input[i])
@@ -151,7 +171,8 @@ func NewResearcher[I, O any](ctx context.Context) *compose.Graph[I, O] {
 	ilog.EventDebug(ctx, "researcher_end", "research_tools", len(researchTools))
 
 	agent, err := react.NewAgent(ctx, &react.AgentConfig{
-		MaxStep:               40,
+		// Default was 40; on CPU Ollama that can mean many minutes per step.
+		MaxStep:               agentMaxStep(6),
 		ToolCallingModel:      infra.ChatModel,
 		ToolsConfig:           compose.ToolsNodeConfig{Tools: researchTools},
 		MessageModifier:       modifyInputfunc,

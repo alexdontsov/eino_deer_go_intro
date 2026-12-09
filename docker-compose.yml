@@ -1,8 +1,14 @@
 services:
   ollama:
     image: ollama/ollama:latest
+    # Don't publish 11434: host Ollama often already binds it.
+    # deer-go reaches this service via the compose network (http://ollama:11434).
+    # Optional host access: OLLAMA_HOST_PORT=11435 docker compose up
     ports:
-      - "11434:11434"
+      - "${OLLAMA_HOST_PORT:-127.0.0.1:11435}:11434"
+    environment:
+      OLLAMA_KEEP_ALIVE: "${OLLAMA_KEEP_ALIVE:--1}"
+      OLLAMA_NUM_PARALLEL: "${OLLAMA_NUM_PARALLEL:-1}"
     volumes:
       - ollama_data:/root/.ollama
     healthcheck:
@@ -54,10 +60,17 @@ services:
       MODEL_API_KEY: "${MODEL_API_KEY:-ollama}"
       MODEL_NAME: "${MODEL_NAME:-qwen2.5:3b}"
       MODEL_USE_JSON_SCHEMA: "${MODEL_USE_JSON_SCHEMA:-false}"
+      MODEL_MAX_TOKENS: "${MODEL_MAX_TOKENS:-1024}"
+      PLAN_MAX_TOKENS: "${PLAN_MAX_TOKENS:-768}"
+      AGENT_MAX_STEP: "${AGENT_MAX_STEP:-6}"
+      AGENT_MSG_CHAR_LIMIT: "${AGENT_MSG_CHAR_LIMIT:-6000}"
+      MAX_STEP_NUM: "${MAX_STEP_NUM:-1}"
       APMPLUS_APP_KEY: "${APMPLUS_APP_KEY:-}"
     depends_on:
       ollama:
         condition: service_healthy
+      ollama-init:
+        condition: service_completed_successfully
     restart: unless-stopped
 
 volumes:

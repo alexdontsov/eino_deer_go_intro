@@ -43,13 +43,24 @@ func loadReporterMsg(ctx context.Context, name string, opts ...any) (output []*s
 			schema.MessagesPlaceholder("user_input", true),
 		)
 
+		if state.CurrentPlan == nil {
+			return fmt.Errorf("reporter: current plan is nil")
+		}
 		msg := []*schema.Message{}
 		msg = append(msg,
 			schema.UserMessage(fmt.Sprintf("# Research Requirements\n\n## Task\n\n %v \n\n## Description\n\n %v", state.CurrentPlan.Title, state.CurrentPlan.Thought)),
 			schema.SystemMessage("IMPORTANT: Structure your report according to the format in the prompt. Remember to include:\n\n1. Key Points - A bulleted list of the most important findings\n2. Overview - A brief introduction to the topic\n3. Detailed Analysis - Organized into logical sections\n4. Survey Note (optional) - For more comprehensive reports\n5. Key Citations - List all references at the end\n\nFor citations, DO NOT include inline citations in the text. Instead, place all citations in the 'Key Citations' section at the end using the format: `- [Source Title](URL)`. Include an empty line between each citation for better readability.\n\nPRIORITIZE USING MARKDOWN TABLES for data presentation and comparison. Use tables whenever presenting comparative data, statistics, features, or options. Structure tables with clear headers and aligned columns. Example table format:\n\n| Feature | Description | Pros | Cons |\n|---------|-------------|------|------|\n| Feature 1 | Description 1 | Pros 1 | Cons 1 |\n| Feature 2 | Description 2 | Pros 2 | Cons 2 |"),
 		)
 		for _, step := range state.CurrentPlan.Steps {
+			if step.ExecutionRes == nil {
+				continue
+			}
 			msg = append(msg, schema.UserMessage(fmt.Sprintf("Below are some observations for the research task:\n\n %v", *step.ExecutionRes)))
+		}
+		// When planner sets has_enough_context, there are no research observations —
+		// still pass the original user question so the reporter can answer briefly.
+		if len(state.Messages) > 0 {
+			msg = append(msg, state.Messages...)
 		}
 		variables := map[string]any{
 			"locale":              state.Locale,

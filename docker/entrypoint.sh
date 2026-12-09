@@ -18,6 +18,18 @@ if [[ "${WAIT_OLLAMA}" == "true" ]]; then
     fi
     sleep 2
   done
+
+  echo "Waiting for model ${MODEL_NAME} ..."
+  for i in $(seq 1 90); do
+    if curl -fsS "${OLLAMA_HOST_URL}/api/tags" 2>/dev/null | grep -Fq "\"${MODEL_NAME}\""; then
+      echo "Model ${MODEL_NAME} is ready."
+      break
+    fi
+    if [[ "$i" -eq 90 ]]; then
+      echo "WARNING: model ${MODEL_NAME} not found yet; continuing anyway."
+    fi
+    sleep 2
+  done
 fi
 
 export MODEL_BASE_URL MODEL_NAME

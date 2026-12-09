@@ -1,6 +1,7 @@
 # Deer-Go (локальный Deep Research на Go + Eino)
 
-Рабочий пример Deep Research из статьи [`docs/article.md`](docs/article.md): граф агентов CloudWeGo **Eino** (Coordinator → Planner → Human-in-the-Loop → Research Team → Reporter), общий `State`, `CheckPointStore`, MCP-инструменты и SSE.
+Рабочий пример Deep Research из статьи [`docs/article.md`](docs/article.md):
+граф агентов CloudWeGo **Eino** (Coordinator → Planner → Human-in-the-Loop → Research Team → Reporter), общий `State`, `CheckPointStore`, MCP-инструменты и SSE.
 
 Исходная реализация: [cloudwego/eino-examples/.../deer-go](https://github.com/cloudwego/eino-examples/tree/main/flow/agent/deer-go).
 

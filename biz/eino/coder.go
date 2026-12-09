@@ -133,7 +133,7 @@ func NewCoder[I, O any](ctx context.Context) *compose.Graph[I, O] {
 	ilog.EventDebug(ctx, "coder_end", "coder_tools", researchTools)
 
 	agent, err := react.NewAgent(ctx, &react.AgentConfig{
-		MaxStep:               40,
+		MaxStep:               agentMaxStep(6),
 		ToolCallingModel:      infra.ChatModel,
 		ToolsConfig:           compose.ToolsNodeConfig{Tools: researchTools},
 		MessageModifier:       modifyCoderfunc,

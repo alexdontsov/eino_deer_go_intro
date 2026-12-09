@@ -130,6 +130,13 @@ When planning information gathering, consider these key aspects and ensure COMPR
 - Prioritize the most important information categories based on the research question.
 - Consolidate related research points into single steps where appropriate.
 
+## Speed / brief requests (important for local LLMs)
+
+- If the user asks for a short/brief answer (e.g. "кратко", "short", "brief", "3 points", "TL;DR") OR `max_step_num` is 1:
+  - Prefer `has_enough_context: true` when the question can be answered from general knowledge (language/framework comparisons, well-known concepts, coding basics).
+  - Otherwise create **exactly one** research step and keep `need_web_search: false` unless fresh web facts are truly required.
+  - Do **not** invent multiple overlapping research steps.
+
 ## Execution Rules
 
 - To begin with, repeat user's requirement in your own words as `thought`.
