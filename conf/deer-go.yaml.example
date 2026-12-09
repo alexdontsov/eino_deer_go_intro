@@ -29,3 +29,5 @@ model:
 setting:
   max_plan_iterations: 1
   max_step_num: 3
+  # SQLite file for Eino CheckPointStore (survives process restart)
+  checkpoint_path: "data/checkpoints.db"

@@ -65,7 +65,10 @@ services:
       AGENT_MAX_STEP: "${AGENT_MAX_STEP:-6}"
       AGENT_MSG_CHAR_LIMIT: "${AGENT_MSG_CHAR_LIMIT:-6000}"
       MAX_STEP_NUM: "${MAX_STEP_NUM:-1}"
+      CHECKPOINT_PATH: "${CHECKPOINT_PATH:-/app/data/checkpoints.db}"
       APMPLUS_APP_KEY: "${APMPLUS_APP_KEY:-}"
+    volumes:
+      - deer_go_data:/app/data
     depends_on:
       ollama:
         condition: service_healthy
@@ -75,3 +78,4 @@ services:
 
 volumes:
   ollama_data:
+  deer_go_data:

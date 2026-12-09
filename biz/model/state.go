@@ -17,7 +17,6 @@
 package model
 
 import (
-	"context"
 	"encoding/json"
 
 	"github.com/cloudwego/eino/compose"
@@ -68,28 +67,5 @@ func (s *State) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-// DeerCheckPoint DeerGo的全局状态存储点，
-// 实现CheckPointStore接口，用checkPointID进行索引
-// 此处粗略使用map实现，工程上可以用工业存储组件实现
-type DeerCheckPoint struct {
-	buf map[string][]byte
-}
-
-func (dc *DeerCheckPoint) Get(ctx context.Context, checkPointID string) ([]byte, bool, error) {
-	data, ok := dc.buf[checkPointID]
-	return data, ok, nil
-}
-
-func (dc *DeerCheckPoint) Set(ctx context.Context, checkPointID string, checkPoint []byte) error {
-	dc.buf[checkPointID] = checkPoint
-	return nil
-}
-
-// 创建一个全局状态存储点实例并返回
-var deerCheckPoint = DeerCheckPoint{
-	buf: make(map[string][]byte),
-}
-
-func NewDeerCheckPoint(ctx context.Context) compose.CheckPointStore {
-	return &deerCheckPoint
-}
+// CheckPointStore lives in checkpoint_sqlite.go (SQLite file by default).
+// NewDeerCheckPoint wires it into the Eino graph.

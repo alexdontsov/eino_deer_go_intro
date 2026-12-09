@@ -39,6 +39,10 @@ dumped_hertz_remote_config.json
 deer-go.yaml
 conf/deer-go.yaml
 .env
+/data/
+*.db
+*.db-shm
+*.db-wal
 run_log
 **/__pycache__/
 **/.venv/

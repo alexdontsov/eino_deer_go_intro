@@ -42,8 +42,9 @@ type DeerConfig struct {
 		UseJSONSchema bool `yaml:"use_json_schema"`
 	} `yaml:"model"`
 	Setting struct {
-		MaxPlanIterations int `yaml:"max_plan_iterations"`
-		MaxStepNum        int `yaml:"max_step_num"`
+		MaxPlanIterations int    `yaml:"max_plan_iterations"`
+		MaxStepNum        int    `yaml:"max_step_num"`
+		CheckpointPath    string `yaml:"checkpoint_path"`
 	} `yaml:"setting"`
 }
 
@@ -108,6 +109,16 @@ func applyEnvOverrides(cfg *DeerConfig) {
 		if n, err := strconv.Atoi(v); err == nil {
 			cfg.Setting.MaxStepNum = n
 		}
+	}
+	if v := os.Getenv("CHECKPOINT_PATH"); v != "" {
+		cfg.Setting.CheckpointPath = v
+	}
+	if cfg.Setting.CheckpointPath == "" {
+		cfg.Setting.CheckpointPath = "data/checkpoints.db"
+	}
+	// NewDeerCheckPoint reads CHECKPOINT_PATH; keep env in sync with yaml.
+	if os.Getenv("CHECKPOINT_PATH") == "" {
+		_ = os.Setenv("CHECKPOINT_PATH", cfg.Setting.CheckpointPath)
 	}
 }
 

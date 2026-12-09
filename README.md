@@ -94,13 +94,13 @@ cp conf/deer-go.yaml.example conf/deer-go.yaml
 |-------------|-----|
 | Граф агентов / `agentHandOff` | `biz/eino/builder.go` |
 | Coordinator / Planner / Human / Researcher | `biz/eino/*.go` |
-| `State`, `DeerCheckPoint` | `biz/model/state.go` |
+| `State`, SQLite `CheckPointStore` | `biz/model/state.go`, `biz/model/checkpoint_sqlite.go` |
 | `InterruptAndRerun` | `biz/eino/human_feedback.go` |
 | MCP | `biz/infra/mcp.go`, `biz/mcps/*` |
 | SSE + callbacks | `biz/handler/deer.go`, `biz/infra/logger.go` |
 
 ## Примечания
 
-- `CheckPointStore` в демо — in-memory map; после рестарта контейнера сессии не восстанавливаются.
+- `CheckPointStore` в демо — SQLite-файл (`CHECKPOINT_PATH`, volume `deer_go_data`); сессии переживают рестарт одного контейнера. Для нескольких инстансов логичнее Redis/Postgres.
 - Для tool-calling лучше модели с поддержкой tools (по умолчанию `qwen2.5:3b`). Лёгкие модели могут хуже вызывать MCP.
 - Сетевой поиск идёт через DuckDuckGo; качество и доступность зависят от сети хоста.
