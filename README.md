@@ -20,6 +20,18 @@
 
 ## Быстрый старт
 
+Через Make:
+
+```bash
+make setup
+make up-build
+make logs          # дождаться "HTTP server listening"
+make smoke         # SSE smoke / auto-accept
+make help          # все цели
+```
+
+Или вручную:
+
 ```bash
 cp .env.example .env
 docker compose up --build -d
