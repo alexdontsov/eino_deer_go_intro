@@ -109,6 +109,26 @@ Deer-Go представляет собой реализацию исследо�
                       END
 ```
 
+```mermaid
+flowchart TD
+    START([START]) --> Coordinator
+    Coordinator -->|handoff_to_planner| Planner
+    Coordinator -->|EnableBackgroundInvestigation| BI[Background Investigator]
+    Coordinator -->|small talk| END1([END])
+    BI --> Planner
+    Planner -->|HasEnoughContext| Reporter
+    Planner -->|план готов| Human
+    Human -->|edit_plan| Planner
+    Human -->|accepted| RT[Research Team]
+    RT -->|незаполненный research-шаг| Researcher
+    RT -->|незаполненный processing-шаг| Coder
+    Researcher --> RT
+    Coder --> RT
+    RT -->|шаги готовы, лимит итераций| Reporter
+    RT -->|нужно допланировать| Planner
+    Reporter --> END2([END])
+```
+
 Для нашего запроса Coordinator передаёт управление Planner. Тот формирует список задач: сравнить системы хранения метрик, изучить интеграцию с OpenTelemetry, оценить требования к ресурсам и подготовить варианты архитектуры.
 
 Если автоматическое подтверждение отключено, граф останавливается в узле Human. После согласования плана Research Team приступает к выполнению отдельных задач.
@@ -186,6 +206,12 @@ for state.Goto != End {
 └────────────────────────────┘
 ```
 
+```mermaid
+flowchart LR
+    Load[Load: контекст и промпт] --> LLM[LLM]
+    LLM --> Router[Router: State.Goto]
+```
+
 ### Load: подготовка контекста
 
 Задача Load — подготовить данные, необходимые модели для выполнения конкретной работы.
@@ -231,26 +257,27 @@ Router получает результат предыдущего этапа, и
 
 Для этого используется общее состояние графа — `State`.
 
-Если оставить только поля, необходимые для понимания дальнейших примеров, модель состояния можно представить следующим образом:
+Объявление из `biz/model/state.go`:
 
 ```go
 type State struct {
-    // Следующий узел основного графа.
-    Goto string
+    Messages []*schema.Message `json:"messages,omitempty"`
 
-    // Текущий план исследования.
-    Plan *Plan
+    Goto                           string `json:"goto,omitempty"`
+    CurrentPlan                    *Plan  `json:"current_plan,omitempty"`
+    Locale                         string `json:"locale,omitempty"`
+    PlanIterations                 int    `json:"plan_iterations,omitempty"`
+    BackgroundInvestigationResults string `json:"background_investigation_results"`
+    InterruptFeedback              string `json:"interrupt_feedback,omitempty"`
 
-    // Настройки выполнения.
-    EnableBackgroundInvestigation bool
-    AutoAcceptedPlan              bool
-
-    // Решение пользователя.
-    InterruptFeedback string
+    MaxPlanIterations             int  `json:"max_plan_iterations,omitempty"`
+    MaxStepNum                    int  `json:"max_step_num,omitempty"`
+    AutoAcceptedPlan              bool `json:"auto_accepted_plan"`
+    EnableBackgroundInvestigation bool `json:"enable_background_investigation"`
 }
 ```
 
-Это сокращённая схема состояния, а не полное объявление структуры из проекта.
+Поле плана в состоянии называется `CurrentPlan`, а не `Plan`. Маршрут хранится в `Goto`, решение пользователя — в `InterruptFeedback`.
 
 Важная деталь: `State` содержит как данные исследования, так и информацию, необходимую для маршрутизации.
 
@@ -260,29 +287,35 @@ type State struct {
 
 ### Регистрация подграфов
 
-В основном графе Eino отдельные агенты регистрируются как графовые узлы.
-
-Например, регистрация Coordinator и Planner:
+Основной граф собирается в `biz/eino/builder.go`. Сначала создаётся граф с фабрикой состояния, затем каждый агент регистрируется как узел-подграф:
 
 ```go
-if err := g.AddGraphNode(
-    consts.Coordinator,
-    coordinatorGraph,
-    compose.WithNodeName(consts.Coordinator),
-); err != nil {
-    return fmt.Errorf("add coordinator: %w", err)
-}
+g := compose.NewGraph[I, O](
+    compose.WithGenLocalState(genFunc),
+)
 
-if err := g.AddGraphNode(
-    consts.Planner,
-    plannerGraph,
-    compose.WithNodeName(consts.Planner),
-); err != nil {
-    return fmt.Errorf("add planner: %w", err)
-}
+coordinatorGraph := NewCAgent[I, O](ctx)
+plannerGraph := NewPlanner[I, O](ctx)
+reporterGraph := NewReporter[I, O](ctx)
+researchTeamGraph := NewResearchTeamNode[I, O](ctx)
+researcherGraph := NewResearcher[I, O](ctx)
+bIGraph := NewBAgent[I, O](ctx)
+coder := NewCoder[I, O](ctx)
+human := NewHumanNode[I, O](ctx)
+
+_ = g.AddGraphNode(consts.Coordinator, coordinatorGraph, compose.WithNodeName(consts.Coordinator))
+_ = g.AddGraphNode(consts.Planner, plannerGraph, compose.WithNodeName(consts.Planner))
+_ = g.AddGraphNode(consts.Reporter, reporterGraph, compose.WithNodeName(consts.Reporter))
+_ = g.AddGraphNode(consts.ResearchTeam, researchTeamGraph, compose.WithNodeName(consts.ResearchTeam))
+_ = g.AddGraphNode(consts.Researcher, researcherGraph, compose.WithNodeName(consts.Researcher))
+_ = g.AddGraphNode(consts.Coder, coder, compose.WithNodeName(consts.Coder))
+_ = g.AddGraphNode(consts.BackgroundInvestigator, bIGraph, compose.WithNodeName(consts.BackgroundInvestigator))
+_ = g.AddGraphNode(consts.Human, human, compose.WithNodeName(consts.Human))
 ```
 
-Здесь `g` — основной граф приложения, а `coordinatorGraph` и `plannerGraph` — предварительно собранные графы отдельных агентов.
+Фабрика `genFunc` создаётся в HTTP-обработчике: туда попадают `Messages`, лимиты и флаги из запроса. После регистрации узлов задаются ветвления, ребро `START → Coordinator` и компиляция с `CheckPointStore`.
+
+В исходном коде ошибки `AddGraphNode` присваиваются `_`. Здесь `g` — основной граф приложения, а `plannerGraph` — предварительно собранный подграф агента.
 
 Для основного графа Planner выглядит как обычный узел. Количество внутренних этапов, используемые промпты и способ обращения к модели остаются деталями реализации подграфа.
 
@@ -317,35 +350,24 @@ if err := g.AddBranch(
 
 В Deer-Go для разных агентов используется общая функция передачи управления.
 
-Сократим логирование и добавим обработку ошибки доступа к состоянию:
+Фактическая реализация из `biz/eino/builder.go` короче: ошибка `ProcessState` игнорируется, пустой маршрут не проверяется.
 
 ```go
-func agentHandOff(
-    ctx context.Context,
-    _ string,
-) (string, error) {
-    var next string
-
-    err := compose.ProcessState[*model.State](
-        ctx,
-        func(_ context.Context, state *model.State) error {
-            next = state.Goto
-            return nil
-        },
-    )
-    if err != nil {
-        return "", fmt.Errorf("read graph state: %w", err)
-    }
-
-    if next == "" {
-        return "", errors.New("empty graph route")
-    }
-
+func agentHandOff(ctx context.Context, input string) (next string, err error) {
+    defer func() {
+        ilog.EventInfo(ctx, "agent_hand_off", "input", input, "next", next)
+    }()
+    _ = compose.ProcessState[*model.State](ctx, func(_ context.Context, state *model.State) error {
+        next = state.Goto
+        return nil
+    })
     return next, nil
 }
 ```
 
-Обратите внимание, что `agentHandOff` не анализирует результат языковой модели. Более того, в данном варианте функция вообще не использует входную строку.
+Обратите внимание, что `agentHandOff` не анализирует результат языковой модели. Входная строка используется только в логе.
+
+В production разумнее вернуть ошибку `ProcessState` и не продолжать выполнение с пустым `next`. В учебном коде это не сделано.
 
 Решение о следующем переходе уже принято внутри Router и сохранено в `State.Goto`.
 
@@ -364,6 +386,20 @@ GraphBranch
   │
   ▼
 Planner
+```
+
+```mermaid
+sequenceDiagram
+    participant Router
+    participant State
+    participant HandOff as agentHandOff
+    participant Branch as GraphBranch
+    participant Next as Planner
+    Router->>State: Goto = planner
+    Router-->>HandOff: output
+    HandOff->>State: читать Goto
+    HandOff-->>Branch: "planner"
+    Branch->>Next: выполнить узел
 ```
 
 У такого подхода есть интересная особенность: имя следующего узла может одновременно присутствовать в выходном значении Router и в общем состоянии.
@@ -399,60 +435,50 @@ if err != nil {
 
 ### Как Coordinator определяет маршрут
 
-Рассмотрим упрощённую реализацию Router для Coordinator.
+Фактический Router из `biz/eino/coordinator.go` учитывает не любой `ToolCall`, а инструмент передачи управления, и добавляет запасной путь для небольших локальных моделей, которые отвечают текстом вместо tool calling:
 
 ```go
-func router(
-    ctx context.Context,
-    input *schema.Message,
-    opts ...any,
-) (string, error) {
-    if input == nil {
-        return "", errors.New("empty coordinator response")
-    }
-
-    var output string
-
-    err := compose.ProcessState[*model.State](
-        ctx,
-        func(_ context.Context, state *model.State) error {
-            state.Goto = compose.END
-
-            if len(input.ToolCalls) > 0 {
-                if state.EnableBackgroundInvestigation {
-                    state.Goto = consts.BackgroundInvestigator
-                } else {
-                    state.Goto = consts.Planner
-                }
-            }
-
+func router(ctx context.Context, input *schema.Message, opts ...any) (output string, err error) {
+    err = compose.ProcessState[*bizmodel.State](ctx, func(_ context.Context, state *bizmodel.State) error {
+        defer func() {
             output = state.Goto
+        }()
+        state.Goto = compose.END
+        if input != nil && len(input.ToolCalls) > 0 && isHandoffTool(input.ToolCalls[0].Function.Name) {
+            argMap := map[string]string{}
+            _ = json.Unmarshal([]byte(input.ToolCalls[0].Function.Arguments), &argMap)
+            handoffFromCoordinator(state, argMap["locale"])
             return nil
-        },
-    )
-    if err != nil {
-        return "", fmt.Errorf("route coordinator: %w", err)
-    }
+        }
 
+        userText := lastUserText(state.Messages)
+        if !isLikelySmallTalk(userText) {
+            ilog.EventInfo(ctx, "coordinator_fallback_handoff", "user", userText)
+            handoffFromCoordinator(state, "")
+        }
+        return nil
+    })
     return output, nil
 }
 ```
 
-В этом Router предусмотрено три маршрута:
+`handoffFromCoordinator` выставляет `Goto` в Planner либо в Background Investigator, если включён `EnableBackgroundInvestigation`.
+
+В этом Router предусмотрены такие маршруты:
 
 | Условие | Следующий узел |
 |---|---|
-| Модель не вернула `ToolCalls` | `compose.END` |
-| Есть `ToolCalls`, предварительное исследование отключено | Planner |
-| Есть `ToolCalls`, предварительное исследование включено | Background Investigator |
+| Модель не вернула handoff-tool, запрос похож на small talk | `compose.END` |
+| Есть `handoff_to_planner` (или fallback), предварительное исследование отключено | Planner |
+| Есть `handoff_to_planner` (или fallback), предварительное исследование включено | Background Investigator |
 
 Для нашего запроса ожидается переход к исследованию. Если же пользователь задаст простой вопрос, не требующий дополнительных действий, Coordinator может завершить выполнение графа.
 
 Здесь необходимо учитывать контракт между системным промптом Coordinator, доступными ему инструментами и Router.
 
-Само по себе наличие `ToolCalls` не означает, что модель запросила именно исследование. Такая интерпретация возможна только в рамках конкретной конфигурации агента.
+Само по себе наличие `ToolCalls` не означает, что модель запросила именно исследование. Поэтому в коде проверяется имя инструмента через `isHandoffTool`.
 
-Если расширять набор инструментов Coordinator, одной проверки `len(input.ToolCalls) > 0` может оказаться недостаточно.
+Если расширять набор инструментов Coordinator, этой проверки и fallback для small talk может оказаться недостаточно.
 
 ## 5. Как Planner формирует план исследования
 
@@ -480,7 +506,52 @@ type Step struct {
 
 Каждый шаг содержит описание задачи, тип работы, признак необходимости веб-поиска и результат выполнения.
 
-Для нашего запроса план может выглядеть следующим образом. Ниже приведён иллюстративный пример содержимого, а не результат конкретного запуска модели.
+Router Planner (`biz/eino/planner.go`) разбирает JSON из ответа модели и выбирает следующий узел:
+
+```go
+func routerPlanner(ctx context.Context, input *schema.Message, opts ...any) (output string, err error) {
+    err = compose.ProcessState[*model.State](ctx, func(_ context.Context, state *model.State) error {
+        defer func() {
+            output = state.Goto
+        }()
+        state.Goto = compose.END
+        state.CurrentPlan = &model.Plan{}
+        payload := extractJSONContent(input.Content)
+        err = json.Unmarshal([]byte(payload), state.CurrentPlan)
+        if err != nil {
+            if state.PlanIterations > 0 {
+                state.Goto = consts.Reporter
+                return nil
+            }
+            return nil
+        }
+        state.PlanIterations++
+        if state.MaxStepNum > 0 && len(state.CurrentPlan.Steps) > state.MaxStepNum {
+            state.CurrentPlan.Steps = state.CurrentPlan.Steps[:state.MaxStepNum]
+        }
+        if state.CurrentPlan.HasEnoughContext {
+            state.Goto = consts.Reporter
+            return nil
+        }
+        state.Goto = consts.Human
+        return nil
+    })
+    return output, nil
+}
+```
+
+Условия перехода:
+
+| Условие | Следующий узел |
+|---|---|
+| JSON плана не разобрался и это первая попытка | `compose.END` |
+| JSON плана не разобрался, но итерации уже были | Reporter |
+| `HasEnoughContext == true` | Reporter |
+| план принят, контекста недостаточно | Human (`human_feedback`) |
+
+`extractJSONContent` снимает markdown-ограждение \`\`\`json, которое часто добавляют локальные модели. Лимит `MaxStepNum` обрезает хвост плана, даже если модель проигнорировала ограничение.
+
+Для нашего запроса план может выглядеть следующим образом. Ниже приведён иллюстративный пример содержимого; фактический JSON из прогона приведён в разделе «Что получилось на практике».
 
 **План исследования: выбор стека наблюдаемости для Go-бэкенда**
 
@@ -715,6 +786,24 @@ return compose.InterruptAndRerun
    │               │                │               │
 ```
 
+```mermaid
+sequenceDiagram
+    participant Client
+    participant API as POST /api/chat/stream
+    participant Graph as Eino Graph
+    participant SQLite
+    Client->>API: запрос, auto_accepted_plan=false
+    API->>Graph: Stream + CheckPointID
+    Graph->>Graph: Planner
+    Graph->>SQLite: Set(thread_id)
+    Graph-->>API: InterruptAndRerun
+    API-->>Client: event interrupt
+    Client->>API: тот же thread_id, interrupt_feedback=accepted
+    API->>Graph: Stream + StateModifier
+    Graph->>SQLite: Get(thread_id)
+    Graph->>Graph: Human → Research Team
+```
+
 При повторном запуске Human получает решение пользователя и выбирает следующий маршрут.
 
 ### Как отличить прерывание от ошибки
@@ -744,6 +833,41 @@ handleResult(result)
 ```
 
 Здесь `handleInterrupt`, `handleError` и `handleResult` обозначают прикладные обработчики.
+
+В учебном HTTP-обработчике (`biz/handler/deer.go`) это выглядит так: граф запускается через `Stream` с `CheckPointID = thread_id`, а при resume решение пользователя записывается в `State` через `WithStateModifier`:
+
+```go
+_, err = r.Stream(ctx, consts.Coordinator,
+    compose.WithCheckPointID(req.ThreadID),
+    compose.WithStateModifier(func(ctx context.Context, path compose.NodePath, state any) error {
+        s := state.(*model.State)
+        s.InterruptFeedback = req.InterruptFeedback
+        if req.InterruptFeedback == "edit_plan" {
+            s.Messages = append(s.Messages, req.Messages...)
+        }
+        return nil
+    }),
+    compose.WithCallbacks(&infra.LoggerCallback{
+        ID:  req.ThreadID,
+        SSE: w,
+    }),
+)
+
+if info, ok := compose.ExtractInterruptInfo(err); ok {
+    data := &model.ChatResp{
+        ThreadID:     req.ThreadID,
+        FinishReason: "interrupt",
+        Options: []map[string]any{
+            {"text": "редактировать план", "value": "edit_plan"},
+            {"text": "начать выполнение", "value": "accepted"},
+        },
+    }
+    dB, _ := json.Marshal(data)
+    w.WriteEvent("", "interrupt", dB)
+}
+```
+
+Поле запроса — `interrupt_feedback` со значениями `accepted` и `edit_plan`. Отдельного `/confirm` нет: подтверждение — повторный `POST /api/chat/stream` с тем же `thread_id`.
 
 Само прерывание не решает вопрос сохранения состояния между HTTP-запросами. Для этого потребуется механизм контрольных точек.
 
@@ -776,6 +900,15 @@ type CheckPointStore interface {
 - значение — сериализованные данные выполнения графа.
 
 Eino не требует использования конкретной базы данных. Можно реализовать хранилище на основе Redis, PostgreSQL, файловой системы или другого подходящего механизма.
+
+```mermaid
+flowchart LR
+    A[Stream / Invoke] -->|interrupt| B[Serialize checkpoint]
+    B --> C[(SQLite checkpoints)]
+    D[Повторный запрос с thread_id] --> E[Get CheckPointID]
+    E --> C
+    C --> F[Resume с Human]
+```
 
 Для учебного проекта я выбрал SQLite. Она не требует отдельного сервиса и позволяет сохранять данные между перезапусками приложения.
 
@@ -968,41 +1101,62 @@ func (s *State) UnmarshalJSON(data []byte) error {
 
 ### Выбор следующего шага
 
-Простейший вариант выбора задачи — найти первый шаг, для которого ещё не получен результат.
+Фактический Router Research Team (`biz/eino/research_team.go`) ищет первый шаг без `ExecutionRes` и направляет его Researcher или Coder:
 
 ```go
-func nextStep(plan *Plan) *Step {
-    if plan == nil {
-        return nil
-    }
-
-    for i := range plan.Steps {
-        step := &plan.Steps[i]
-
-        if !hasResult(*step) {
-            return step
+func routerResearchTeam(ctx context.Context, input string, opts ...any) (output string, err error) {
+    err = compose.ProcessState[*model.State](ctx, func(_ context.Context, state *model.State) error {
+        defer func() {
+            output = state.Goto
+        }()
+        state.Goto = consts.Planner
+        if state.CurrentPlan == nil {
+            return nil
         }
-    }
-
-    return nil
+        for i, step := range state.CurrentPlan.Steps {
+            if step.ExecutionRes != nil {
+                continue
+            }
+            switch step.StepType {
+            case model.Research:
+                state.Goto = consts.Researcher
+                return nil
+            case model.Processing:
+                state.Goto = consts.Coder
+                return nil
+            }
+        }
+        if state.PlanIterations >= state.MaxPlanIterations {
+            state.Goto = consts.Reporter
+            return nil
+        }
+        return nil
+    })
+    return output, nil
 }
 ```
 
-Это упрощённая иллюстрация алгоритма, а не дословная реализация Research Team из репозитория.
+Алгоритм такой:
 
-Обратите внимание, что функция возвращает указатель на элемент среза:
+1. По умолчанию `Goto = Planner` — если шаги закончились, но лимит итераций ещё не исчерпан, граф вернётся к планированию.
+2. Первый шаг с `ExecutionRes == nil` и `step_type: research` уходит в Researcher.
+3. Первый незаполненный шаг с `step_type: processing` уходит в Coder.
+4. Если незаполненных шагов нет и `PlanIterations >= MaxPlanIterations`, управление передаётся Reporter.
+
+Researcher после работы записывает текст ответа модели в `ExecutionRes` и возвращает управление Research Team (`biz/eino/researcher.go`):
 
 ```go
-step := &plan.Steps[i]
+for i, step := range state.CurrentPlan.Steps {
+    if step.ExecutionRes == nil {
+        str := strings.Clone(last.Content)
+        state.CurrentPlan.Steps[i].ExecutionRes = &str
+        break
+    }
+}
+state.Goto = consts.ResearchTeam
 ```
 
-Благодаря этому запись результата изменяет шаг непосредственно внутри плана.
-
-```go
-step.ExecutionRes = &result
-```
-
-Если же модифицировать копию структуры, полученную при обычном переборе значений среза, изменения не попадут в исходный план.
+Запись идёт в элемент среза по индексу, а не в копию `step` из `range`. Иначе изменения не попали бы в `CurrentPlan`.
 
 ### Как выглядит исследовательский цикл
 
@@ -1037,6 +1191,16 @@ step.ExecutionRes = &result
           │
           ▼
 Перейти к следующей задаче
+```
+
+```mermaid
+flowchart TD
+    A[Взять шаг с пустым ExecutionRes] --> B[Load контекста]
+    B --> C[LLM]
+    C -->|ToolCalls| D[MCP web_search / fetch_url]
+    D --> C
+    C -->|текст без tool| E[Записать ExecutionRes]
+    E --> F[Вернуться в Research Team]
 ```
 
 Например, в рамках этой задачи модель может сформировать поисковые запросы:
@@ -1161,6 +1325,61 @@ func executePlan(
 
 MCP определяет общий способ взаимодействия AI-приложений с внешними инструментами и источниками данных.
 
+Клиенты создаются при старте приложения в `biz/infra/mcp.go`. Для каждого сервера из yaml выбирается транспорт stdio или SSE, затем выполняется MCP `initialize`:
+
+```go
+func CreateMCPClients() (map[string]client.MCPClient, error) {
+    clients := make(map[string]client.MCPClient)
+
+    for name, server := range conf.Config.MCP.Servers {
+        transportType := transportStdio
+        if strings.TrimSpace(server.URL) != "" {
+            transportType = transportSSE
+        }
+
+        var mcpClient client.MCPClient
+        var err error
+
+        if transportType == transportSSE {
+            mcpClient, err = client.NewSSEMCPClient(server.URL, options...)
+        } else {
+            mcpClient, err = client.NewStdioMCPClient(server.Command, env, server.Args...)
+        }
+        if err != nil {
+            return nil, fmt.Errorf("failed to create MCP client for %s: %w", name, err)
+        }
+
+        initRequest := mcp.InitializeRequest{}
+        initRequest.Params.ProtocolVersion = mcp.LATEST_PROTOCOL_VERSION
+        initRequest.Params.ClientInfo = mcp.Implementation{
+            Name:    "deer-go",
+            Version: "0.1.0",
+        }
+        _, err = mcpClient.Initialize(ctx, initRequest)
+        if err != nil {
+            return nil, fmt.Errorf("failed to initialize MCP client for %s: %w", name, err)
+        }
+        clients[name] = mcpClient
+    }
+    return clients, nil
+}
+```
+
+Researcher подключает все клиенты как инструменты Eino:
+
+```go
+researchTools := []tool.BaseTool{}
+for _, cli := range infra.MCPServer {
+    ts, err := mcp.GetTools(ctx, &mcp.Config{Cli: cli})
+    if err != nil {
+        ilog.EventError(ctx, err, "builder_error")
+    }
+    researchTools = append(researchTools, ts...)
+}
+```
+
+В docker-конфигурации это два stdio-сервера: `search` (`web_search`, `fetch_url`) и `python` (`execute_python`, …).
+
 ### Как взаимодействуют модель и MCP-сервер
 
 ```text
@@ -1184,6 +1403,14 @@ MCP определяет общий способ взаимодействия AI
 │  Поиск / чтение страниц /  │
 │  вычисления                │
 └────────────────────────────┘
+```
+
+```mermaid
+flowchart LR
+    LLM[LLM / Researcher] -->|ToolCall| App[Go-приложение]
+    App -->|tools/call| MCP[MCP-сервер stdio]
+    MCP -->|результат| App
+    App --> LLM
 ```
 
 При подключении приложение получает от MCP-сервера список инструментов и их описания. Затем информация о доступных инструментах передаётся языковой модели.
@@ -1275,40 +1502,38 @@ MCP стандартизирует взаимодействие с инстру�
 - Явно отметить недостаток исходных данных.
 ```
 
-Упрощённую функцию подготовки такого контекста можно реализовать следующим образом:
+Фактическая подготовка контекста — в `loadReporterMsg` (`biz/eino/reporter.go`). Reporter не склеивает одну большую строку, а собирает набор сообщений: заголовок плана, системные требования к формату отчёта, затем каждое заполненное `ExecutionRes` и исходные `state.Messages`.
 
 ```go
-func buildReportContext(plan *Plan) string {
-    if plan == nil {
-        return ""
+if state.CurrentPlan == nil {
+    return fmt.Errorf("reporter: current plan is nil")
+}
+msg := []*schema.Message{}
+msg = append(msg,
+    schema.UserMessage(fmt.Sprintf(
+        "# Research Requirements\n\n## Task\n\n %v \n\n## Description\n\n %v",
+        state.CurrentPlan.Title,
+        state.CurrentPlan.Thought,
+    )),
+    schema.SystemMessage("IMPORTANT: Structure your report according to the format in the prompt. ..."),
+)
+for _, step := range state.CurrentPlan.Steps {
+    if step.ExecutionRes == nil {
+        continue
     }
-
-    var b strings.Builder
-
-    fmt.Fprintf(&b, "# %s\n\n", plan.Title)
-
-    for i, step := range plan.Steps {
-        fmt.Fprintf(
-            &b,
-            "## %d. %s\n\n",
-            i+1,
-            step.Title,
-        )
-
-        if !hasResult(step) {
-            b.WriteString("Недостаточно данных.\n\n")
-            continue
-        }
-
-        b.WriteString(*step.ExecutionRes)
-        b.WriteString("\n\n")
-    }
-
-    return b.String()
+    msg = append(msg, schema.UserMessage(fmt.Sprintf(
+        "Below are some observations for the research task:\n\n %v",
+        *step.ExecutionRes,
+    )))
+}
+if len(state.Messages) > 0 {
+    msg = append(msg, state.Messages...)
 }
 ```
 
-Полученная строка может использоваться как часть контекста Reporter вместе с исходным запросом и системными инструкциями.
+Подграф Reporter тот же, что у Planner: `load` → LLM → `router`. Router только пишет `Goto = compose.END`.
+
+Полученный набор сообщений форматируется шаблоном промпта и уходит в модель.
 
 ### Проблема размера контекста
 
@@ -1356,16 +1581,19 @@ SSE работает поверх HTTP и позволяет серверу по
 
 В учебном приложении обработчик связывает события Eino с конкретной исследовательской сессией и SSE-соединением.
 
-Упрощённо его структура выглядит следующим образом:
+Структура из `biz/infra/logger.go`:
 
 ```go
 type LoggerCallback struct {
+    callbacks.HandlerBuilder
+
     ID  string
     SSE *sse.Writer
+    Out chan string
 }
 ```
 
-Здесь `ID` связывает обработчик с сессией, а `SSE` используется для отправки событий клиенту.
+Здесь `ID` связывает обработчик с сессией (`thread_id`), а `SSE` используется для отправки событий клиенту. `Out` нужен консольному режиму.
 
 ### Обработка потокового результата
 
@@ -1373,55 +1601,46 @@ type LoggerCallback struct {
 
 Вместо полностью сформированного результата он получает поток, из которого можно последовательно читать отдельные фрагменты.
 
-Принцип обработки такого потока можно показать отдельной обобщённой функцией:
+Фактический `OnEndWithStreamOutput` в `LoggerCallback` читает поток в горутине и закрывает его там же:
 
 ```go
-func consumeStream[T any](
+func (cb *LoggerCallback) OnEndWithStreamOutput(
     ctx context.Context,
-    output *schema.StreamReader[T],
-    handle func(T) error,
-) error {
-    defer output.Close()
-
-    for {
-        if err := ctx.Err(); err != nil {
-            return err
+    info *callbacks.RunInfo,
+    output *schema.StreamReader[callbacks.CallbackOutput],
+) context.Context {
+    msgID := util.RandStr(20)
+    go func() {
+        defer output.Close()
+        for {
+            frame, err := output.Recv()
+            if errors.Is(err, io.EOF) {
+                break
+            }
+            if err != nil {
+                return
+            }
+            switch v := frame.(type) {
+            case *schema.Message:
+                _ = cb.pushMsg(ctx, msgID, v)
+            case *ecmodel.CallbackOutput:
+                _ = cb.pushMsg(ctx, msgID, v.Message)
+            case []*schema.Message:
+                for _, m := range v {
+                    _ = cb.pushMsg(ctx, msgID, m)
+                }
+            }
         }
-
-        chunk, err := output.Recv()
-
-        if errors.Is(err, io.EOF) {
-            return nil
-        }
-
-        if err != nil {
-            return fmt.Errorf("read stream: %w", err)
-        }
-
-        if err := handle(chunk); err != nil {
-            return fmt.Errorf("handle chunk: %w", err)
-        }
-    }
+    }()
+    return ctx
 }
 ```
 
-Здесь предполагается, что функция владеет переданным ей потоком и отвечает за его закрытие.
+`Close` стоит внутри горутины. Если закрыть поток через `defer` во внешней функции и затем запустить чтение асинхронно, `defer` сработает сразу после `return`, и поток закроется раньше, чем горутина успеет прочитать chunk'и.
 
-Стоит обратить внимание на жизненный цикл `StreamReader`.
+`pushMsg` смотрит на `state.Goto` и тип сообщения: tool-role уходит как `tool_call_result`, `ToolCalls` — как `tool_calls` / `tool_call_chunks`, остальное — `message_chunk`.
 
-Например, следующий код содержит проблему:
-
-```go
-defer output.Close()
-
-go func() {
-    // Чтение output.Recv()
-}()
-
-return ctx
-```
-
-После возврата из внешней функции сработает `defer`, и поток может закрыться раньше, чем горутина закончит его чтение.
+Также не каждый потоковый результат следует отправлять пользователю как обычный текст.
 
 Если обработка выполняется асинхронно, ответственность за закрытие потока должна оставаться у компонента, который его читает. При этом необходимо учитывать правила владения потоком, установленные callback API используемой версии Eino.
 
@@ -1535,34 +1754,63 @@ SSE — однонаправленный канал. Клиент получае
    │◄──────────────────────────────────────┤
 ```
 
+```mermaid
+sequenceDiagram
+    participant C as Клиент
+    participant S as POST /api/chat/stream
+    C->>S: исследование
+    S-->>C: message_chunk план
+    S-->>C: interrupt
+    C->>S: accepted + thread_id
+    S-->>C: tool_calls / tool_call_result
+    S-->>C: message_chunk отчёт
+```
+
 При такой организации серверу необязательно удерживать первоначальное SSE-соединение во время ожидания решения пользователя. После сохранения контрольной точки обработку можно продолжить в рамках следующего HTTP-запроса с тем же `ThreadID`.
 
 Для связи этих этапов используется идентификатор исследования, а не конкретное сетевое соединение.
 
 ## 12. Запуск приложения и проверка исследовательского сценария
 
-Для локального запуска потребуется Ollama с установленной моделью `qwen2.5:3b`.
+Для локального запуска потребуется Docker Compose. Стек поднимает `deer-go` на порту `8000`, Ollama и один раз скачивает модель `qwen2.5:3b` (~1.9 ГБ, квантизация Q4_K_M).
 
-Загрузить модель можно следующей командой:
+Версии из `go.mod` учебного проекта: **Go 1.26**, **Eino v0.9.23**, Hertz v0.10.0, MCP-клиент `mark3labs/mcp-go` v0.54.1, SQLite `modernc.org/sqlite` v1.64.0.
 
-```bash
-ollama pull qwen2.5:3b
-```
-
-Проверить, что модель запускается:
-
-```bash
-ollama run qwen2.5:3b
-```
-
-Клонируем учебный репозиторий:
+Клонируем репозиторий и поднимаем стек:
 
 ```bash
 git clone https://github.com/alexdontsov/eino_deer_go_intro.git
 cd eino_deer_go_intro
+make setup && make up-build
+make logs
 ```
 
-Для работы с проектом подготовлен `Makefile`. Конкретные команды запуска приложения и зависимостей приведены в репозитории.
+`make setup` копирует `.env.example` → `.env` и при необходимости `conf/deer-go.yaml.example`. `make up-build` собирает образ и стартует Compose. В логах `deer-go` нужно дождаться `HTTP server listening`.
+
+Эквивалент без Make:
+
+```bash
+cp .env.example .env
+docker compose up --build -d
+docker compose logs -f deer-go
+```
+
+Если `ollama-init` не дотянул модель:
+
+```bash
+make pull-model
+# или: docker exec -it $(docker compose ps -q ollama) ollama pull qwen2.5:3b
+```
+
+Проверка API:
+
+```bash
+make smoke QUERY='Подбери стек мониторинга для Go-бэкенда. Кратко.'
+```
+
+Или `POST http://127.0.0.1:8000/api/chat/stream` с JSON-полями `thread_id`, `messages`, `auto_accepted_plan`, `max_plan_iterations`, `max_step_num`. Для HITL: `make hitl-start THREAD_ID=article-1`, затем `make hitl-accept THREAD_ID=article-1`.
+
+Запуск без Docker: Go 1.26+, uv, локальная Ollama; `uv sync` в `biz/mcps/search` и `biz/mcps/python`, затем `./run.sh -s`.
 
 После запуска можно проверить несколько сценариев.
 
@@ -1586,13 +1834,13 @@ Human
 Interrupt
 ```
 
-После получения плана отправляем `AcceptPlan` с тем же идентификатором сессии.
+После получения плана отправляем `"interrupt_feedback": "accepted"` (`consts.AcceptPlan`) с тем же идентификатором сессии.
 
 Граф должен перейти к выполнению исследовательских задач и подготовке отчёта.
 
 ### Сценарий 2. Корректировка плана
 
-На этапе подтверждения вместо `AcceptPlan` отправляем `EditPlan` с комментарием:
+На этапе подтверждения вместо `"accepted"` отправляем `"interrupt_feedback": "edit_plan"` (`consts.EditPlan`) с комментарием:
 
 > Добавь сравнение решений для централизованного хранения логов и трассировок. Отдельно рассмотри вариант использования OpenTelemetry Collector.
 
@@ -1625,6 +1873,8 @@ Human
 Например, если для оценки эксплуатационных затрат отсутствуют необходимые исходные параметры.
 
 В этом случае важно убедиться, что агент не подменяет отсутствующую информацию выдуманными значениями, а дополнительное исследование ограничено заданным числом итераций.
+
+В прогоне из раздела 14 первый `web_search` как раз вернул `No results found`, а Reporter всё равно собрал отчёт из повторного поиска и обрывка генерации. Это хороший тест на «граф жив / исследование слабо».
 
 ## 13. Ограничения реализации
 
@@ -1688,6 +1938,123 @@ SQLite хорошо подходит для локальной демонстр�
 Например, при сравнении Prometheus и VictoriaMetrics важно различать сведения из официальной документации, результаты независимых измерений и оценки, полученные самой моделью.
 
 Такой механизм требует отдельной логики и не сводится к проверке `HasEnoughContext`.
+
+## 14. Что получилось на практике
+
+Цифры ниже — с одного локального прогона 17 декабря 2026. Запрос — сквозной пример статьи. Команда: `POST /api/chat/stream` с `auto_accepted_plan: true`, `max_plan_iterations: 1`, `max_step_num: 2`, `thread_id=astra-auto-1797513116`. Модель — Ollama `qwen2.5:3b` внутри Docker Compose.
+
+| Параметр | Результат |
+|---|---|
+| Аппаратная конфигурация | AMD Ryzen 7 5700G, 16 потоков, 31 ГиБ RAM |
+| Версия Go | 1.26.0 (`go.mod`) |
+| Версия Eino | v0.9.23 |
+| Модель | `qwen2.5:3b` |
+| Квантизация | Q4_K_M, 3.1B параметров, ~1.9 ГБ |
+| Количество шагов исследования | 2 (оба `research`; модель вернула ровно 2 шага) |
+| Время до готового плана | ~93 с от старта запроса (`gen_plan_ok` в 13:13:29 UTC) |
+| Количество вызовов LLM | отдельно не считалось на стороне Ollama; по графу: Coordinator, Planner, два прохода Researcher, Reporter |
+| Количество вызовов MCP | 3× `web_search` (плюс 1 внутренний `handoff_to_planner` Coordinator) |
+| Количество повторных планирований | 0 |
+| Полное время выполнения | **440.6 с** |
+| SSE | 8261 событие: 8254 `message_chunk`, 4 `tool_calls`, 3 `tool_call_result` |
+| Ошибки структурированного вывода | JSON плана разобрался с первой попытки (`gen_plan_ok`); отчёт Reporter оборвался по `finish_reason: length` |
+
+Маршрут по логам `agent_hand_off`:
+
+```text
+coordinator → planner → human_feedback → research_team
+    → researcher → research_team
+    → researcher → research_team
+    → reporter → end
+```
+
+Human при `auto_accepted_plan: true` не ждал пользователя.
+
+### Реальный план Planner
+
+```json
+{
+  "locale": "ru-RU",
+  "has_enough_context": false,
+  "thought": "Необходимо выполнить глубокий анализ и сравнение различных решений для мониторинга и наблюдаемости для Go-бэкенда, включая Prometheus, VictoriaMetrics и другие. Также необходимо оценить интеграцию с OpenTelemetry, особенности развёртывания и стоимость эксплуатации. Предложу несколько вариантов архитектур для небольшого и высоконагруженного проекта.",
+  "title": "Архитектуры мониторинга и наблюдаемости для Go-бэкенда",
+  "steps": [
+    {
+      "need_web_search": true,
+      "title": "Анализ и сравнение решений для мониторинга и наблюдаемости",
+      "description": "Исследование и сравнение различных решений для мониторинга и наблюдаемости, включая Prometheus, VictoriaMetrics, Datadog, New Relic и другие. Оценка интеграции с OpenTelemetry и особенности развёртывания.",
+      "step_type": "research"
+    },
+    {
+      "need_web_search": true,
+      "title": "Архитектуры мониторинга для небольшого и высоконагруженного проекта",
+      "description": "Предложение нескольких вариантов архитектур для мониторинга и наблюдаемости для Go-бэкенда, подходящих для небольших и высоконагруженных проектов. Оценка стоимости эксплуатации и интеграции с OpenTelemetry.",
+      "step_type": "research"
+    }
+  ]
+}
+```
+
+### Поисковые запросы модели
+
+Первый `web_search` (пустой ответ DuckDuckGo):
+
+```text
+analysis and comparison of observability monitoring solutions Prometheus VictoriaMetrics Datadog New Relic OpenTelemetry integration deployment
+```
+
+Повтор с чуть другой формулировкой уже вернул выдачу (в том числе рекламный сниппет Bing). Второй шаг искал по-русски:
+
+```text
+архитектуры мониторинга для Go-бэкенда высоконагруженных проектов
+```
+
+### Фрагмент ExecutionRes первого шага
+
+После пустого поиска модель переформулировала query и сохранила в шаг сводку по найденным страницам (сокращено, рекламный URL обрезан):
+
+```text
+### Problem Statement
+
+Анализ и сравнение различных решений для мониторинга и наблюдаемости, включая Prometheus, VictoriaMetrics, Datadog, New Relic и другие. Оценка интеграции с OpenTelemetry и особенности развёртывания.
+
+### Research Findings
+
+#### 1. Full-Stack Observability - Smarter Monitoring Starts Here
+- **Сайт**: [https://www.bing.com/aclick?...]
+```
+
+То есть в `ExecutionRes` попал не конспект документации Prometheus, а то, что вернул поиск и что модель успела пересказать.
+
+### Фрагмент отчёта Reporter
+
+Начало сохранённого `report_end` (отчёт обрезан лимитом токенов):
+
+```text
+# Архитектуры мониторинга и наблюдаемости для Go-бэкенда
+
+## Архитектуры мониторинга для высоконагруженных проектов
+
+1. **Мониторинг в высоконагруженных проектах**
+   - **Ссылка**: http://meetup.otus.ru/hl-lesson-09-10-2024
+   - **Краткое описание**: Программа курса включает разбор СУБД и разработку бэкенда...
+
+### Архитектура 1: Prometheus и VictoriaMetrics
+**Преимущества**:
+- **Prometheus**: Отлично подходит для мониторинга высоконагруженных систем.
+- **VictoriaMetrics**: Отличается быстрым и эффективным индексированием метрик...
+```
+
+В потоке SSE тот же текст местами перемешан: chunk'и разных сообщений накладываются, `finish_reason` у Reporter — `length`.
+
+### Что пошло не так
+
+1. Первый MCP-поиск вернул `No results found` на длинном английском query.
+2. В выдаче второго поиска оказалась реклама Bing, не документация Prometheus/VictoriaMetrics.
+3. Reporter упёрся в лимит генерации и отдал обрезанный, местами битый markdown.
+4. Стоимость эксплуатации в найденных источниках модель сама пометила как отсутствующую — и всё равно предложила «архитектуру Prometheus + VictoriaMetrics» без проверяемых цифр.
+
+Граф отработал до `end`. Качество исследования при этом осталось на уровне локальной 3B-модели и DuckDuckGo: маршрут интереснее, чем итоговый отчёт.
 
 ## Заключение
 
